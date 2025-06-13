@@ -183,14 +183,14 @@ exports.repeatWhen = (canRun, cb, name) => {
   const autorunFn = (internalCancel) => {
     const canRunValue = canRun()
     if (!canRunValue) return
-    console.log("repeatWhen condition truthy", { name, canRunValue })
+    log("repeatWhen condition truthy", { name, canRunValue })
     internalCancel() // on se désabonne avant d'exécuter le callback pour être sûr de ne déclencher qu'un run à la fois
     // peut-être pas très logique de renvoyer la valeur du canRun dans le cb mais c'est pratique quand on veut exécuter le cb avec le résultat (truthy) du canRun
     // on execute le cb en asynchrone au cas où il ferait une mutation pour ne pas déclencher en boucle
     Promise.resolve()
       .then(() => cb(canRunValue))
       .then(() => {
-        if (!repeat) return console.log("repeatWhen canceled", name)
+        if (!repeat) return log("repeatWhen canceled", name)
         cancel = autorun(autorunFn, "repeatWhenAgain") // puis on se réabonne après le run (en asynchrone), pour déclencher le suivant
       })
   }
