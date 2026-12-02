@@ -13,6 +13,41 @@ let maybeUnobserved = new Set()
 let currentlyRunningStack = []
 let transactionLevel = 0
 
+// exécute les autoruns marqués stale, puis notifie les observables qui ne sont plus observés
+// - la liste est vidée avant d'être parcourue : une exception ne la laisse pas en place (sinon chaque set suivant, même sans rapport, relancerait les autoruns en échec)
+// - chaque autorun est isolé : une exception n'empêche pas les autres de s'exécuter (DOM cohérent) ; la première est relancée à la fin
+// - un autorun désabonné (ex : composant démonté par un autre autorun du même flush) ou déjà recalculé (set imbriqué) n'est pas relancé
+const runPendingAutoruns = () => {
+  let hasError = false
+  let firstError
+  while (autorunsNeedingRun.size) {
+    const autoruns = autorunsNeedingRun
+    autorunsNeedingRun = new Set()
+    autoruns.forEach((autorun) => {
+      if (autorun.disposed || !autorun.stale) return
+      try {
+        autorun.compute(autorun.unobserve)
+      } catch (err) {
+        if (!hasError) {
+          hasError = true
+          firstError = err
+        } else {
+          console.error(err)
+        }
+      }
+    })
+  }
+  const unobserved = maybeUnobserved
+  maybeUnobserved = new Set()
+  unobserved.forEach((obs) => obs.notifyIfUnobserved())
+  if (hasError) throw firstError
+}
+
+const endTransaction = () => {
+  transactionLevel--
+  if (transactionLevel === 0) runPendingAutoruns()
+}
+
 exports.observable = (arg, name) => {
   if (typeof arg === "function") {
     const obs = new exports.Computed(arg, null, null, name)
@@ -33,19 +68,13 @@ exports.Obs = function (initValue, onUnobserved, onObserved, name) {
 }
 Object.assign(exports.Obs.prototype, {
   set: function (newValue) {
-    //TODO: mettre en commun avec le code de "transaction"
     transactionLevel++
-    this.value = newValue
-    log("source changed", this.name)
-    this.observers.forEach((observer) => observer.markStale())
-    transactionLevel--
-    if (transactionLevel === 0) {
-      autorunsNeedingRun.forEach((autorun) =>
-        autorun.compute(autorun.unobserve)
-      )
-      autorunsNeedingRun = new Set()
-      maybeUnobserved.forEach((obs) => obs.notifyIfUnobserved())
-      maybeUnobserved = new Set()
+    try {
+      this.value = newValue
+      log("source changed", this.name)
+      this.observers.forEach((observer) => observer.markStale())
+    } finally {
+      endTransaction()
     }
   },
   get: function () {
@@ -91,8 +120,11 @@ Object.assign(exports.Computed.prototype, {
     this.oldDeps = this.deps
     this.deps = new Set()
     currentlyRunningStack.push(this)
-    this.value = this.fn()
-    currentlyRunningStack.pop()
+    try {
+      this.value = this.fn()
+    } finally {
+      currentlyRunningStack.pop()
+    }
     this.stale = false
     difference(this.oldDeps, this.deps).forEach((dep) =>
       dep.removeObserver(this)
@@ -122,13 +154,17 @@ const autorun = (exports.autorun = (fn, name, after) => {
   const me = {
     name,
     deps: new Set(),
+    stale: false,
+    disposed: false,
     markStale: () => {
       log("autorun marked stale", name)
+      me.stale = true
       autorunsNeedingRun.add(me)
     },
   }
   me.unobserve = () => {
     log("cancelling", name)
+    me.disposed = true
     if (last(currentlyRunningStack) === me) {
       me.canceledDuringRun = true
       log("canceling during run", name)
@@ -143,12 +179,21 @@ const autorun = (exports.autorun = (fn, name, after) => {
   }
   me.compute = (cancel) => {
     log("computing autorun", name)
+    me.stale = false
     me.oldDeps = me.deps
     me.deps = new Set()
     currentlyRunningStack.push(me)
-    fn(cancel)
-    currentlyRunningStack.pop()
-    if (me.canceledDuringRun) {
+    try {
+      fn(cancel)
+    } finally {
+      // même en cas d'exception : sinon les lectures faites ensuite hors autorun deviendraient des dépendances de cet autorun
+      currentlyRunningStack.pop()
+      me.cleanupAfterRun()
+    }
+    if (after) after() // éxécuté en synchrone mais sans tracking des dépendances
+  }
+  me.cleanupAfterRun = () => {
+    if (me.canceledDuringRun || me.disposed) {
       // si on a été annulé en cours de run, il faut vider la liste des dépendances qui se sont auto enregistrées
       me.deps.forEach((dep) => dep.removeObserver(me))
       autorunsNeedingRun.delete(me)
@@ -157,7 +202,6 @@ const autorun = (exports.autorun = (fn, name, after) => {
       log("autorun cancelled during run", name)
     }
     difference(me.oldDeps, me.deps).forEach((dep) => dep.removeObserver(me))
-    if (after) after() // éxécuté en synchrone mais sans tracking des dépendances
   }
   me.compute(me.unobserve)
   return me.unobserve
@@ -165,13 +209,10 @@ const autorun = (exports.autorun = (fn, name, after) => {
 
 exports.transaction = (fn) => {
   transactionLevel++
-  fn()
-  transactionLevel--
-  if (transactionLevel === 0) {
-    autorunsNeedingRun.forEach((autorun) => autorun.compute(autorun.unobserve))
-    autorunsNeedingRun = new Set()
-    maybeUnobserved.forEach((obs) => obs.notifyIfUnobserved())
-    maybeUnobserved = new Set()
+  try {
+    fn()
+  } finally {
+    endTransaction()
   }
 }
 
