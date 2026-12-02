@@ -2,7 +2,7 @@ console.info("Loading kobs")
 
 // const log = console.log
 const log = () => {}
-const last = require("lodash/last")
+const last = (array) => array[array.length - 1]
 const difference = function difference(setA, setB) {
   setB.forEach((elm) => setA.delete(elm))
   return setA
@@ -120,8 +120,16 @@ Object.assign(exports.Computed.prototype, {
     this.oldDeps = this.deps
     this.deps = new Set()
     currentlyRunningStack.push(this)
+    // une exception est mémorisée et relancée à chaque lecture jusqu'au prochain changement d'une dépendance :
+    // le computed doit repasser à stale = false, sinon markStale ne notifierait plus jamais ses observateurs
     try {
       this.value = this.fn()
+      this.hasError = false
+      this.error = undefined
+    } catch (err) {
+      this.value = undefined
+      this.hasError = true
+      this.error = err
     } finally {
       currentlyRunningStack.pop()
     }
@@ -146,6 +154,7 @@ Object.assign(exports.Computed.prototype, {
       log("adding deps from computed", this.name, "to", currentlyRunning.name)
     }
     if (this.stale) this.compute()
+    if (this.hasError) throw this.error
     return this.value
   },
 })

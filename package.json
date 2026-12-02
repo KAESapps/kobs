@@ -16,5 +16,8 @@
   "prettier": {
     "trailingComma": "es5",
     "semi": false
+  },
+  "scripts": {
+    "test": "node --test"
   }
 }
